@@ -116,6 +116,16 @@
     #bar button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     #bar button:active, #bar button.on { background: rgba(32, 27, 22, 0.08); }
     #bar button[hidden] { display: none; }
+    /* ファインダー（加工しないカメラの映像）と撮影後で、出すボタンを分ける */
+    body.mobile.finder #bar [data-in="shot"], body.mobile:not(.finder) #bar [data-in="finder"] { display: none; }
+    body.mobile.finder #bar [data-act="shoot"] { gap: 2px; }
+    body.mobile.finder #bar [data-act="shoot"] svg { width: 32px; height: 32px; }
+    body.mobile.finder #bar [data-act="shoot"] svg circle:last-child { fill: currentColor; }
+    /* ファインダーの映像（main.js がカメラの video を入れる。切り取り方・左右反転は加工した映像と同じ） */
+    #finder { display: none; }
+    body.mobile.finder #finder {
+      display: block; position: fixed; inset: 0; z-index: 5; width: 100vw; height: 100vh; height: 100dvh; background: #000;
+    }
     /* 設定：下からせり出すパネル。フォルダはタブで1つずつ出す */
     body.mobile #ui {
       top: auto; right: 0; left: 0; bottom: var(--bar-h); width: auto; max-height: 50dvh; padding: 0 12px 12px;
@@ -197,11 +207,13 @@
     </div>
   </section>
   <nav id="bar">
-    <button type="button" data-act="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><span>PLAY</span></button>
-    <button type="button" data-act="shoot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg><span>SHOOT</span></button>
-    <button type="button" data-act="seed"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1"/><circle cx="15" cy="15" r="1"/><circle cx="15" cy="9" r="1"/><circle cx="9" cy="15" r="1"/></svg><span>SEED</span></button>
-    <button type="button" data-act="flip"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><path d="M9.5 13.5a2.5 2.5 0 0 1 4.6-1.3M14.5 13.5a2.5 2.5 0 0 1-4.6 1.3"/></svg><span>FLIP</span></button>
-    <button type="button" data-act="save"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>SAVE</span></button>
+    <!-- data-in：finder = ファインダーのとき、shot = 撮影後。ないものは両方 -->
+    <button type="button" data-act="play" data-in="shot"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><span>PLAY</span></button>
+    <button type="button" data-act="seed" data-in="shot"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1"/><circle cx="15" cy="15" r="1"/><circle cx="15" cy="9" r="1"/><circle cx="9" cy="15" r="1"/></svg><span>SEED</span></button>
+    <button type="button" data-act="save" data-in="shot"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>SAVE</span></button>
+    <button type="button" data-act="back" data-in="shot"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>BACK</span></button>
+    <button type="button" data-act="flip" data-in="finder"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><path d="M9.5 13.5a2.5 2.5 0 0 1 4.6-1.3M14.5 13.5a2.5 2.5 0 0 1-4.6 1.3"/></svg><span>FLIP</span></button>
+    <button type="button" data-act="shoot" data-in="finder"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="5.5"/></svg><span>SHOOT</span></button>
     <button type="button" data-act="full" hidden><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>FULL</span></button>
     <button type="button" data-act="params"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>PARAMS</span></button>
   </nav>

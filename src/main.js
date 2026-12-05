@@ -98,6 +98,8 @@ const DEFAULTS = structuredClone(CONFIG);
 if (MOBILE) {
   CONFIG.camMirror = false; // 最初は後ろのカメラ
   CONFIG.fit = 'cover';     // 縦長の画面いっぱいに映す（下のボタンの列と重なっても余白が出ない）
+  CONFIG.gps = 16;          // 世代/秒（PC は 12）
+  CONFIG.stagger = 60;      // 崩れ始めのばらつき（PC は 120）
 }
 // ルールの味付け → エンジンの設定
 const FLAVORS = {
@@ -111,7 +113,7 @@ const FLAVORS = {
 //   最小：短辺の 0.5%（短辺が約200マス。写真の大きさに関係なくマスの数が一定になり、重さも一定）
 //   最大：短辺の 6.25%（短辺が16マス。これより粗いと領域に分けたときに CA らしさが出にくい）。
 //   Quadtree は 2%（短辺が50マス）。マスが少ないと割る余地がなく、均一な格子に近くなる
-// スマホ版は最小を短辺の 1%（マスの数が 1/4。カメラの分類を毎世代作り直すので、重さを抑える。実機での値は未確認）
+// スマホ版は最小を短辺の 1%（マスの数が 1/4。重さを抑える。実機での値は未確認）
 const CELL_MIN_FRAC = MOBILE ? 0.01 : 0.005, CELL_MAX_FRAC = { bsp: 0.0625, quadtree: 0.02 }, CELL_MIN_PX = 4;
 // 大きい領域ほど still に、小さい領域ほど分裂しやすくする（エンジンの sizeBias。GUI には出さない）
 const SIZE_BIAS = 1;
@@ -134,9 +136,9 @@ const cellDims = () => {
   return { cw, ch: Math.max(2, Math.round(cw * a.p)), label: a.label };
 };
 // サイトを開いたときにランダムに決めるもの：seed、K、cellSize（動き方は常に「流れる」から）
-// cellSize は写真の短辺の 1%〜6%（対数で一様）。
+// cellSize は写真の短辺の 1%〜6%（対数で一様）。スマホ版は 1%〜3%（画面が小さく、6% だと横に十数マスしか並ばず粗く見えるため）。
 // 写真の大きさが分かるのは最初の写真を読み込んだときなので、割合だけ先に決めておく
-const RANDOM_K = [4, 10], RANDOM_CELL_FRAC = [0.01, 0.06];
+const RANDOM_K = [4, 10], RANDOM_CELL_FRAC = MOBILE ? [0.01, 0.03] : [0.01, 0.06];
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 CONFIG.seed = Math.floor(Math.random() * 1e6);
 CONFIG.K = Math.floor(rand(RANDOM_K[0], RANDOM_K[1] + 1));
@@ -173,11 +175,12 @@ let acc = 0;          // 次の世代までの端数（世代単位）
 let status = MOBILE ? '' : 'Drop an image';
 let uiVisible = true;
 let depthRise = 0;    // 擬似3D の立ち上がり（0〜1。止めてから伸びる）
+let finder = false;   // スマホ版：ファインダー中（加工しないカメラの映像を出している）
 
 // ---------- 作り直し ----------
 function rebuild() {
-  // カメラ入力では、作り直すときのフレームを「写真」として解析する
-  if (camera.on) {
+  // カメラ入力では、作り直すときのフレームを「写真」として解析する（スマホ版のファインダーは CONFIG.camera が OFF なので、今の写真のまま）
+  if (CONFIG.camera && camera.on) {
     bitmap = camera.grab(CONFIG.camMirror);
     imgName = 'Camera';
     updateBackdrop(bitmap);
@@ -201,7 +204,7 @@ function rebuild() {
   const k = Math.min(1, renderer.maxPhotoSize / Math.max(g.GW, g.GH));
   const photo = k < 1 ? scaledCanvas(padded, Math.round(g.GW * k), Math.round(g.GH * k)) : padded;
   renderer.setPhoto(g, photo);
-  if (camera.on) {
+  if (CONFIG.camera && camera.on) {
     const pad = k < 1 ? document.createElement('canvas') : null, out = document.createElement('canvas');
     if (pad) { pad.width = g.GW; pad.height = g.GH; }
     out.width = photo.width; out.height = photo.height;
@@ -461,7 +464,8 @@ function frame(t) {
 
   updateShrink();
   updateDepth(dt);
-  renderer.draw(CONFIG.fit);
+  if (finder) updateFinder(); // ファインダー中は加工した映像を描かない（カメラの映像を上に重ねている）
+  else renderer.draw(CONFIG.fit);
   borders.draw(CONFIG.regionBorders, renderer.grid, sim?.regions ?? [], CONFIG.fit, CONFIG.borderColor);
   updateInfo();
   syncBar();
@@ -565,7 +569,7 @@ function setFacing(f) {
   CONFIG.camFacing = f;
   CONFIG.camMirror = f === 'user';
   guiSync();
-  if (CONFIG.camera) startMobileCamera();
+  if (finder) openFinder();
 }
 
 // cellSize は写真の短辺に対する割合を保つ（カメラと写真で短辺が違うので）
@@ -581,15 +585,14 @@ function setCamera(on) {
 }
 
 let camSeq = 0;
-// 成功したら true、失敗したらエラーの名前（スマホ版の最初の画面に出す）
+// 成功したら true、失敗したらエラーの名前、別の開始に追い越されたら false
 async function startCamera() {
   const seq = ++camSeq;
   ++loadSeq; // 読み込み中の写真があれば捨てる
   status = 'Starting camera…';
   try {
     if (!camera.on && bitmap) still = { bitmap, name: imgName };
-    // スマホ版は向きで選び、長辺 1280 を目安にする（分類を毎世代作り直すので軽くする）
-    await camera.start(MOBILE ? '' : CONFIG.camDevice, MOBILE ? { facing: CONFIG.camFacing, size: 1280 } : {});
+    await camera.start(CONFIG.camDevice);
     if (seq !== camSeq || !CONFIG.camera) { if (seq === camSeq) camera.stop(); return false; }
     CONFIG.camDevice = camera.deviceId;
     await updateDevices();
@@ -971,40 +974,86 @@ function shareURL() {
   });
 }
 
-// ---------- スマホ版（下のボタンの列・タブのパネル・最初の画面） ----------
-// 最初の画面のボタン・前後の切り替え・アプリから戻ったときに使う。失敗したら最初の画面に戻して理由を出す
-async function startMobileCamera() {
+// ---------- スマホ版（撮影の流れ・下のボタンの列・タブのパネル・最初の画面） ----------
+// カメラアプリと同じ流れ：ファインダー（加工しないカメラの映像）→ SHOOT で今のフレームを写真にして、その写真を崩し続ける → BACK でファインダーへ。
+// ライブ映像は加工しない（PC のカメラ入力とは別。CONFIG.camera は OFF のまま）。撮ったらカメラは止める
+function setFinder(on) {
+  finder = on;
+  document.body.classList.toggle('finder', on);
+  syncWakeLock();
+}
+// ファインダーの映像の見え方を、加工した映像と同じ切り取り方・左右反転にする
+function updateFinder() {
+  const v = camera.video;
+  v.style.objectFit = CONFIG.fit;
+  v.style.transform = CONFIG.camMirror ? 'scaleX(-1)' : '';
+}
+
+// カメラを開いてファインダーにする（最初の画面のボタン・BACK・前後の切り替え・アプリから戻ったとき）。
+// 失敗したら最初の画面に戻して理由を出す
+async function openFinder() {
   const body = document.body, btn = document.getElementById('start-btn'), msg = document.getElementById('start-msg');
+  const seq = ++camSeq;
   btn.disabled = true;
-  CONFIG.camera = true;
-  guiSync();
-  const r = await startCamera();
+  status = 'Starting camera…';
+  let err = '';
+  try {
+    // 長辺 1920 を目安にする（撮った1枚を加工するだけなので、ライブの加工より大きくしてよい）
+    await camera.start('', { facing: CONFIG.camFacing, size: 1920 });
+  } catch (e) {
+    console.error(e);
+    err = e.name || e.message || 'Error';
+  }
+  if (seq !== camSeq) return; // 別の開始・撮影に追い越された
   btn.disabled = false;
-  if (r === true) {
-    if (body.classList.contains('intro')) {
-      body.classList.remove('intro');
-      setPlaying(true);
-    }
+  if (!err) {
+    status = 'Camera';
+    body.classList.remove('intro');
+    setPlaying(false); // 後ろの加工は止めておく（見えないので）
+    setFinder(true);
     return;
   }
-  if (r === false) return; // 別の開始に追い越された
+  camera.stop();
+  setFinder(false);
+  setPlaying(true); // 最初の画面の後ろでは今の写真が流れる
   body.classList.add('intro');
   btn.textContent = 'Try again';
-  msg.textContent = r === 'NotAllowedError'
+  status = `Camera unavailable (${err})`;
+  msg.textContent = err === 'NotAllowedError'
     ? 'Camera access was blocked. Allow the camera for this site in your browser settings, then try again.'
-    : r === 'NotFoundError' ? 'No camera was found on this device.' : `Could not start the camera (${r}).`;
+    : err === 'NotFoundError' ? 'No camera was found on this device.' : `Could not start the camera (${err}).`;
+}
+
+// SHOOT：今のフレームを写真にして、カメラを止めて加工を始める（写真をドロップしたのと同じ。cellSize は短辺に対する割合を保つ）
+function shoot() {
+  if (!finder || !camera.live || !camera.width) return;
+  const shot = camera.grab(CONFIG.camMirror);
+  ++camSeq;
+  camera.stop();
+  keepCellFrac(bitmap, shot);
+  bitmap = shot; imgName = 'Shot';
+  updateBackdrop(shot);
+  updateCellRange();
+  aspectName();
+  rebuild();
+  setFinder(false);
+  setPlaying(true);
 }
 
 function setupMobile() {
   const body = document.body;
   body.classList.add('mobile', 'intro');
-  document.getElementById('start-btn').addEventListener('click', startMobileCamera);
+  document.getElementById('start-btn').addEventListener('click', openFinder);
+  // ファインダーの映像（カメラの video をそのまま重ねる）
+  camera.video.id = 'finder';
+  document.body.insertBefore(camera.video, document.getElementById('region-borders'));
 
   // 下のボタンの列
   const bar = document.getElementById('bar');
   const act = {
     play: togglePlay,
-    shoot: rebuild, // R と同じ。カメラでは今のフレームで作り直す
+    shoot,
+    back: openFinder,
     seed: newSeed,
     flip: () => setFacing(CONFIG.camFacing === 'user' ? 'environment' : 'user'),
     save: savePNG,
@@ -1106,11 +1155,11 @@ function setPlaying(v) {
   syncWakeLock();
 }
 
-// スマホ版：再生中は画面を消さない（Wake Lock。ページが隠れるとブラウザが自動で外す）
+// スマホ版：再生中は画面を消さない（Wake Lock。ファインダー中も。ページが隠れるとブラウザが自動で外す）
 let wakeLock = null, wakeBusy = false;
 async function syncWakeLock() {
   if (!MOBILE || !navigator.wakeLock || wakeBusy) return;
-  const want = playing && !document.hidden;
+  const want = (playing || finder) && !document.hidden;
   wakeBusy = true;
   try {
     if (want && !wakeLock) {
@@ -1134,8 +1183,8 @@ document.addEventListener('visibilitychange', () => {
     setPlaying(false);
     status = AUTO_PAUSED;
   }
-  // スマホ版：アプリを切り替えるとカメラが止まることがあるので、戻ったら開き直す（そのフレームで作り直す）
-  if (!document.hidden && MOBILE && CONFIG.camera && !camera.live && !document.body.classList.contains('intro')) startMobileCamera();
+  // スマホ版：アプリを切り替えるとカメラが止まることがあるので、ファインダー中なら戻ったら開き直す
+  if (!document.hidden && MOBILE && finder && !camera.live) openFinder();
 });
 
 function toggleFullscreen() {
